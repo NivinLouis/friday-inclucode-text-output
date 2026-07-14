@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sign Language Output</title>
+    <meta name="description" content="Sign language skeleton animation output display.">
+    <!-- Self-hosted pose-viewer — no CDN round-trip -->
+    <script type="module" src="/static/pose-viewer/pose-viewer.esm.js"></script>
+    <style>
+        * {
+            box-sizing: border-box;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        body {
+            background-color: #000000;
+            margin: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            color: #ffffff;
+            overflow: hidden;
+        }
+        #video-container {
+            width: 100%;
+            max-width: 800px;
+            aspect-ratio: 1;
+            background-color: #111;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            border-radius: 12px;
+            box-shadow: 0 0 30px rgba(0, 210, 255, 0.2);
+            overflow: hidden;
+            position: relative;
+        }
+        pose-viewer {
+            width: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            aspect-ratio: 1;
+        }
+        #waiting-msg {
+            position: absolute;
+            font-size: 24px;
+            color: #888;
+            animation: pulse 2s infinite;
+            text-align: center;
+            padding: 20px;
+        }
+        @keyframes pulse {
+            0%   { opacity: 0.5; }
+            50%  { opacity: 1;   }
+            100% { opacity: 0.5; }
+        }
+    </style>
+</head>
+<body>
+    <div id="video-container">
+        <div id="waiting-msg">Waiting for input...</div>
+        <pose-viewer id="player" loop="true" autoplay="true" aspect-ratio="1" width="100%"></pose-viewer>
+    </div>
+
+    <script>
+        // ── IndexedDB helpers (shared DB with input tab — same origin) ────
+        const DB_NAME    = 'sign-pose-cache';
+        const STORE_NAME = 'poses';
+
+        function openDB() {
+            return new Promise((resolve, reject) => {
+                const req = indexedDB.open(DB_NAME, 1);
+                req.onupgradeneeded = e => e.target.result.createObjectStore(STORE_NAME);
+                req.onsuccess      = e => resolve(e.target.result);
+                req.onerror        = e => reject(e.target.error);
+            });
+        }
+
+        function getCached(db, key) {
+            return new Promise(resolve => {
+                const req = db.transaction(STORE_NAME, 'readonly')
+                              .objectStore(STORE_NAME).get(key);
+                req.onsuccess = e => resolve(e.target.result || null);
+                req.onerror   = ()  => resolve(null);
+            });
+        }
+
+        // ── UI refs ───────────────────────────────────────────────────────
+        const player     = document.getElementById('player');
+        const waitingMsg = document.getElementById('waiting-msg');
+
+        // ── State ─────────────────────────────────────────────────────────
+        let db             = null;
+        let currentBlobUrl = null;   // track so we can revoke previous blob
+
+        // ── Init DB ───────────────────────────────────────────────────────
+        openDB()
+            .then(d => db = d)
+            .catch(err => console.warn('IndexedDB unavailable:', err));
+
+        // ── BroadcastChannel — receives messages from input tab ───────────
+        const channel = new BroadcastChannel('sign-translate');
+
+        channel.onmessage = async ({ data }) => {
+            if (data.status === 'generating') {
+                // Hide player while loading
+                player.style.visibility = 'hidden';
+                waitingMsg.textContent  = 'Translating & rendering skeleton...';
+                waitingMsg.style.display = 'block';
+                return;
+            }
+
+            if (data.cache_key) {
+                if (!db) {
+                    console.error('IndexedDB not ready');
+                    waitingMsg.textContent = 'Storage error — please refresh.';
+                    return;
+                }
+
+                // Read pose binary from shared IndexedDB (no network, instant)
+                const poseData = await getCached(db, data.cache_key);
+                if (!poseData) {
+                    console.error('Pose not found in cache:', data.cache_key);
+                    waitingMsg.textContent = 'Cache miss — please retry.';
+                    return;
+                }
+
+                // Revoke previous Blob URL to free memory
+                if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
+
+                // Create an in-memory URL — pose-viewer fetches from it instantly
+                const blob = new Blob([poseData], { type: 'application/octet-stream' });
+                currentBlobUrl = URL.createObjectURL(blob);
+
+                player.setAttribute('src', currentBlobUrl);
+                player.style.visibility  = 'visible';
+                waitingMsg.style.display = 'none';
+                waitingMsg.textContent   = 'Waiting for input...';  // reset for next time
+            }
+        };
+    </script>
+</body>
+</html>

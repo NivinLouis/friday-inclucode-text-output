@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sign Language Input</title>
+    <meta name="description" content="Translate spoken text to sign language and send it to the output display.">
+    <style>
+        * {
+            box-sizing: border-box;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        body {
+            background-color: #1a1a1a;
+            color: #ffffff;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            margin: 0;
+        }
+        .container {
+            background-color: #2a2a2a;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 8px 16px rgba(0,0,0,0.5);
+            width: 400px;
+            text-align: center;
+        }
+        h2 {
+            margin-top: 0;
+            color: #00d2ff;
+        }
+        .form-group {
+            margin-bottom: 20px;
+            text-align: left;
+        }
+        label {
+            display: block;
+            margin-bottom: 8px;
+            font-weight: bold;
+        }
+        input, select {
+            width: 100%;
+            padding: 10px;
+            border-radius: 6px;
+            border: 1px solid #444;
+            background-color: #333;
+            color: white;
+        }
+        button {
+            width: 100%;
+            padding: 12px;
+            background: linear-gradient(90deg, #00d2ff 0%, #3a7bd5 100%);
+            color: white;
+            border: none;
+            border-radius: 6px;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: opacity 0.2s;
+        }
+        button:hover { opacity: 0.9; }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+        #status {
+            margin-top: 15px;
+            font-size: 14px;
+            color: #aaa;
+        }
+        #status.error { color: #ff6b6b; }
+        #status.success { color: #69db7c; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2>Send to Screen</h2>
+        <div class="form-group">
+            <label for="text">Text to Translate</label>
+            <input type="text" id="text" placeholder="Type a sentence..." required autocomplete="off">
+        </div>
+        <div class="form-group">
+            <label for="spoken">Spoken Language</label>
+            <select id="spoken">
+                <option value="en">English (en)</option>
+                <option value="ml">Malayalam (ml)</option>
+            </select>
+        </div>
+        <div class="form-group">
+            <label for="signed">Sign Language</label>
+            <select id="signed">
+                <option value="ase">American Sign Language (ASL)</option>
+                <option value="ins">Indian Sign Language (ISL)</option>
+            </select>
+        </div>
+        <button id="translateBtn">Translate &amp; Send</button>
+        <div id="status"></div>
+    </div>
+
+    <script>
+        // ── IndexedDB helpers ──────────────────────────────────────────────
+        const DB_NAME    = 'sign-pose-cache';
+        const STORE_NAME = 'poses';
+
+        function openDB() {
+            return new Promise((resolve, reject) => {
+                const req = indexedDB.open(DB_NAME, 1);
+                req.onupgradeneeded = e => e.target.result.createObjectStore(STORE_NAME);
+                req.onsuccess      = e => resolve(e.target.result);
+                req.onerror        = e => reject(e.target.error);
+            });
+        }
+
+        function getCached(db, key) {
+            return new Promise(resolve => {
+                const req = db.transaction(STORE_NAME, 'readonly')
+                              .objectStore(STORE_NAME).get(key);
+                req.onsuccess = e => resolve(e.target.result || null);
+                req.onerror   = ()  => resolve(null);
+            });
+        }
+
+        function saveToCache(db, key, data) {
+            return new Promise((resolve, reject) => {
+                const tx = db.transaction(STORE_NAME, 'readwrite');
+                tx.objectStore(STORE_NAME).put(data, key);
+                tx.oncomplete = resolve;
+                tx.onerror    = e => reject(e.target.error);
+            });
+        }
+
+        // ── BroadcastChannel to output tab ────────────────────────────────
+        const channel = new BroadcastChannel('sign-translate');
+
+        // ── UI refs ───────────────────────────────────────────────────────
+        const btn      = document.getElementById('translateBtn');
+        const statusEl = document.getElementById('status');
+
+        function setStatus(msg, type = '') {
+            statusEl.textContent = msg;
+            statusEl.className   = type;
+        }
+
+        // ── Init DB (non-blocking) ────────────────────────────────────────
+        let db = null;
+        openDB()
+            .then(d => db = d)
+            .catch(err => console.warn('IndexedDB unavailable:', err));
+
+        // ── Main handler ──────────────────────────────────────────────────
+        btn.addEventListener('click', async () => {
+            const text   = document.getElementById('text').value.trim();
+            const spoken = document.getElementById('spoken').value;
+            const signed = document.getElementById('signed').value;
+
+            if (!text) return;
+
+            btn.disabled = true;
+            setStatus('Translating...');
+
+            // Tell output page we are starting — it shows the loading state
+            channel.postMessage({ status: 'generating' });
+
+            const cacheKey = `${text}|${spoken}|${signed}`;
+
+            try {
+                // 1. Check IndexedDB first (shared with output tab, same origin)
+                let poseData = db ? await getCached(db, cacheKey) : null;
+
+                if (poseData) {
+                    setStatus('✓ Cache hit — sending instantly…');
+                } else {
+                    setStatus('Fetching pose…');
+
+                    // 2. Proxy call — Python fetches server-to-server (avoids browser Origin restrictions)
+                    //    Returns raw binary (.pose) directly
+                    const res = await fetch('/api/translate', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ text, spoken, signed }),
+                    });
+                    if (!res.ok) {
+                        const err = await res.json().catch(() => ({ detail: res.statusText }));
+                        throw new Error(err.detail || `Server error ${res.status}`);
+                    }
+
+                    poseData = await res.arrayBuffer();
+
+                    // 3. Persist in IndexedDB — survives page refreshes, shared across tabs
+                    if (db) await saveToCache(db, cacheKey, poseData);
+                }
+
+                // 4. Broadcast the cache key — output tab reads binary from shared IndexedDB
+                //    (no binary copying over the channel — just a tiny string)
+                channel.postMessage({ cache_key: cacheKey });
+                setStatus('Sent to output screen successfully!', 'success');
+
+            } catch (err) {
+                setStatus('Error: ' + err.message, 'error');
+            } finally {
+                btn.disabled = false;
+                setTimeout(() => {
+                    if (statusEl.classList.contains('success')) setStatus('');
+                }, 3000);
+            }
+        });
+
+        // Allow pressing Enter to translate
+        document.getElementById('text').addEventListener('keydown', e => {
+            if (e.key === 'Enter') btn.click();
+        });
+    </script>
+</body>
+</html>
