@@ -1,144 +1,409 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Sign Language Output</title>
-    <meta name="description" content="Sign language skeleton animation output display.">
-    <!-- Self-hosted pose-viewer — no CDN round-trip -->
+    <title>ISL Live Interpreter — Display</title>
+    <meta name="description" content="Indian Sign Language live interpreter output display">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Self-hosted pose-viewer — no CDN -->
     <script type="module" src="/static/pose-viewer/pose-viewer.esm.js"></script>
     <style>
         * {
             box-sizing: border-box;
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-        }
-        body {
-            background-color: #000000;
             margin: 0;
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            height: 100vh;
-            color: #ffffff;
-            overflow: hidden;
+            padding: 0;
         }
-        #video-container {
-            width: 100%;
-            max-width: 800px;
-            aspect-ratio: 1;
-            background-color: #111;
+
+        body {
+            background: #000;
+            color: #fff;
+            font-family: 'Inter', sans-serif;
+            height: 100vh;
             display: flex;
-            justify-content: center;
-            align-items: center;
-            border-radius: 12px;
-            box-shadow: 0 0 30px rgba(0, 210, 255, 0.2);
+            flex-direction: column;
             overflow: hidden;
             position: relative;
         }
-        pose-viewer {
-            width: 100%;
+
+        /* ── Top HUD ─────────────────────────────────────────────── */
+        .hud {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 14px 20px;
+            z-index: 10;
+            pointer-events: none;
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 15px;
+            font-weight: 700;
+            color: rgba(255, 255, 255, 0.55);
+        }
+
+
+        /* Queue badge — shows when more poses are waiting */
+        .queue-badge {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            background: rgba(99, 102, 241, 0.25);
+            border: 1px solid rgba(99, 102, 241, 0.5);
+            color: #a5b4fc;
+            font-size: 12px;
+            font-weight: 600;
+            padding: 5px 12px;
+            border-radius: 99px;
+            opacity: 0;
+            transform: translateY(-4px);
+            transition: opacity 0.3s, transform 0.3s;
+        }
+
+        .queue-badge.visible {
+            opacity: 1;
+            transform: translateY(0);
+        }
+
+        .queue-dot {
+            width: 6px;
+            height: 6px;
+            background: #818cf8;
+            border-radius: 50%;
+        }
+
+        /* ── Pose viewer area ────────────────────────────────────── */
+        .viewer-area {
+            flex: 1;
             display: flex;
             align-items: center;
             justify-content: center;
+            position: relative;
+        }
+
+        .player-wrap {
+            width: min(80vh, 90vw);
             aspect-ratio: 1;
+            position: relative;
+            display: flex;
+            align-items: center;
+            justify-content: center;
         }
-        #waiting-msg {
+
+        pose-viewer {
+            width: 100%;
+            height: 100%;
+            display: block;
+            transition: opacity 0.8s ease-in-out;
             position: absolute;
-            font-size: 24px;
-            color: #888;
-            animation: pulse 2s infinite;
-            text-align: center;
-            padding: 20px;
+            top: 0;
+            left: 0;
         }
-        @keyframes pulse {
-            0%   { opacity: 0.5; }
-            50%  { opacity: 1;   }
-            100% { opacity: 0.5; }
+
+        pose-viewer.hidden {
+            opacity: 0;
+        }
+
+        /* Idle / loading message overlaid on the viewer */
+        .overlay-msg {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            color: rgba(255, 255, 255, 0.35);
+            font-size: 18px;
+            pointer-events: none;
+            transition: opacity 1.2s ease-in-out;
+        }
+
+        .overlay-msg.hidden {
+            opacity: 0;
+        }
+
+        .overlay-icon {
+            font-size: 48px;
+        }
+
+
+        /* ── Caption bar ─────────────────────────────────────────── */
+        .caption-bar {
+            flex-shrink: 0;
+            min-height: 64px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 12px 60px;
+            background: rgba(0, 0, 0, 0.7);
+            backdrop-filter: blur(8px);
+            border-top: 1px solid rgba(255, 255, 255, 0.06);
+            transition: opacity 1.2s ease-in-out;
+        }
+
+        .caption-bar.hidden {
+            opacity: 0;
+        }
+
+        .caption-text {
+            font-size: 20px;
+            font-weight: 500;
+            text-align: center;
+            color: rgba(255, 255, 255, 0.9);
+            letter-spacing: 0.3px;
+            line-height: 1.4;
         }
     </style>
 </head>
+
 <body>
-    <div id="video-container">
-        <div id="waiting-msg">Waiting for input...</div>
-        <pose-viewer id="player" loop="true" autoplay="true" aspect-ratio="1" width="100%"></pose-viewer>
+
+    <!-- ── TOP HUD ────────────────────────────────────────────────────── -->
+    <div class="hud">
+        <div class="brand">
+            FRIDAY - ISL Avatar
+        </div>
+        <div class="queue-badge" id="queueBadge">
+            <div class="queue-dot"></div>
+            <span id="queueCount">0</span>
+        </div>
+    </div>
+
+    <!-- ── VIEWER ─────────────────────────────────────────────────────── -->
+    <div class="viewer-area">
+        <div class="player-wrap" id="playerWrap">
+            <div class="overlay-msg" id="overlayMsg">
+                <div>Waiting for input...</div>
+            </div>
+            <!-- double buffering for smooth crossfading -->
+            <pose-viewer id="playerA" autoplay="true" aspect-ratio="1" width="100%" class="hidden"></pose-viewer>
+            <pose-viewer id="playerB" autoplay="true" aspect-ratio="1" width="100%" class="hidden"></pose-viewer>
+        </div>
+    </div>
+
+    <!-- ── CAPTION ─────────────────────────────────────────────────────── -->
+    <div class="caption-bar hidden" id="captionBar">
+        <div class="caption-text" id="captionText"></div>
     </div>
 
     <script>
-        // ── IndexedDB helpers (shared DB with input tab — same origin) ────
-        const DB_NAME    = 'sign-pose-cache';
+        // ═══════════════════════════════════════════════════════════════════
+        // IndexedDB helpers (same DB as input page — shared by same origin)
+        // ═══════════════════════════════════════════════════════════════════
+        const DB_NAME = 'sign-pose-cache';
         const STORE_NAME = 'poses';
 
         function openDB() {
             return new Promise((resolve, reject) => {
                 const req = indexedDB.open(DB_NAME, 1);
                 req.onupgradeneeded = e => e.target.result.createObjectStore(STORE_NAME);
-                req.onsuccess      = e => resolve(e.target.result);
-                req.onerror        = e => reject(e.target.error);
+                req.onsuccess = e => resolve(e.target.result);
+                req.onerror = e => reject(e.target.error);
             });
         }
 
-        function getCached(db, key) {
+        function dbGet(db, key) {
             return new Promise(resolve => {
                 const req = db.transaction(STORE_NAME, 'readonly')
-                              .objectStore(STORE_NAME).get(key);
+                    .objectStore(STORE_NAME).get(key);
                 req.onsuccess = e => resolve(e.target.result || null);
-                req.onerror   = ()  => resolve(null);
+                req.onerror = () => resolve(null);
             });
         }
 
-        // ── UI refs ───────────────────────────────────────────────────────
-        const player     = document.getElementById('player');
-        const waitingMsg = document.getElementById('waiting-msg');
+        // ═══════════════════════════════════════════════════════════════════
+        // DOM refs
+        // ═══════════════════════════════════════════════════════════════════
+        const playerA = document.getElementById('playerA');
+        const playerB = document.getElementById('playerB');
+        const playerWrap = document.getElementById('playerWrap');
+        const overlayMsg = document.getElementById('overlayMsg');
+        const captionBar = document.getElementById('captionBar');
+        let captionText = document.getElementById('captionText');
+        const queueBadge = document.getElementById('queueBadge');
+        const queueCount = document.getElementById('queueCount');
 
-        // ── State ─────────────────────────────────────────────────────────
-        let db             = null;
-        let currentBlobUrl = null;   // track so we can revoke previous blob
+        // ═══════════════════════════════════════════════════════════════════
+        // Playback state
+        // ═══════════════════════════════════════════════════════════════════
 
-        // ── Init DB ───────────────────────────────────────────────────────
-        openDB()
-            .then(d => db = d)
-            .catch(err => console.warn('IndexedDB unavailable:', err));
+        /** @type {{ blobUrl: string, sentence: string, cacheKey: string }[]} */
+        const queue = [];
+        let isPlaying = false;
+        let urlA = null;
+        let urlB = null;
+        let endPollId = null;
+        let idleTimeoutId = null;
+        let activePlayer = playerA;
+        let inactivePlayer = playerB;
 
-        // ── BroadcastChannel — receives messages from input tab ───────────
-        const channel = new BroadcastChannel('sign-translate');
+        // ═══════════════════════════════════════════════════════════════════
+        // UI helpers
+        // ═══════════════════════════════════════════════════════════════════
+        function showIdle() {
+            playerA.classList.add('hidden');
+            playerB.classList.add('hidden');
+            playerWrap.classList.remove('playing');
+            overlayMsg.classList.remove('hidden');
+            captionBar.classList.add('hidden');
+            updateQueueBadge();
+        }
 
-        channel.onmessage = async ({ data }) => {
-            if (data.status === 'generating') {
-                // Hide player while loading
-                player.style.visibility = 'hidden';
-                waitingMsg.textContent  = 'Translating & rendering skeleton...';
-                waitingMsg.style.display = 'block';
+        function showPlaying(sentence) {
+            overlayMsg.classList.add('hidden');
+            activePlayer.classList.remove('hidden');
+            inactivePlayer.classList.add('hidden');
+            playerWrap.classList.add('playing');
+
+            // Animate caption in by replacing the element (re-triggers CSS animation)
+            captionBar.classList.remove('hidden');
+            const fresh = document.createElement('div');
+            fresh.className = 'caption-text';
+            fresh.textContent = sentence;
+            captionText.replaceWith(fresh);
+            // keep reference up to date
+            captionText = fresh;
+            updateQueueBadge();
+        }
+
+        function updateQueueBadge() {
+            if (queue.length > 0) {
+                queueCount.textContent = queue.length;
+                queueBadge.classList.add('visible');
+            } else {
+                queueBadge.classList.remove('visible');
+            }
+        }
+
+        // ═══════════════════════════════════════════════════════════════════
+        // End-of-animation detection
+        //
+        // pose-viewer plays once (no loop). We poll currentTime vs duration
+        // and the .ended property until the animation finishes.
+        // ═══════════════════════════════════════════════════════════════════
+        function waitForEnd(onEnd) {
+            clearInterval(endPollId);
+
+            // Give the player time to load the new src before we start polling
+            setTimeout(() => {
+                endPollId = setInterval(() => {
+                    const dur = activePlayer.duration;
+                    const cur = activePlayer.currentTime;
+                    const ended = activePlayer.ended;
+
+                    // Primary: ended flag
+                    if (ended === true) {
+                        clearInterval(endPollId);
+                        onEnd();
+                        return;
+                    }
+
+                    // Secondary: position-based
+                    if (typeof dur === 'number' && typeof cur === 'number' &&
+                        !isNaN(dur) && !isNaN(cur) && dur > 0 && cur >= dur - 0.15) {
+                        clearInterval(endPollId);
+                        onEnd();
+                    }
+                }, 150);
+            }, 600);
+        }
+
+        // ═══════════════════════════════════════════════════════════════════
+        // Playback queue
+        // ═══════════════════════════════════════════════════════════════════
+        function playNext() {
+            clearTimeout(idleTimeoutId);
+
+            if (queue.length === 0) {
+                isPlaying = false;
+                showIdle();
                 return;
             }
 
-            if (data.cache_key) {
-                if (!db) {
-                    console.error('IndexedDB not ready');
-                    waitingMsg.textContent = 'Storage error — please refresh.';
-                    return;
-                }
+            isPlaying = true;
+            const { blobUrl, sentence, cacheKey } = queue.shift();
+            updateQueueBadge();
 
-                // Read pose binary from shared IndexedDB (no network, instant)
-                const poseData = await getCached(db, data.cache_key);
-                if (!poseData) {
-                    console.error('Pose not found in cache:', data.cache_key);
-                    waitingMsg.textContent = 'Cache miss — please retry.';
-                    return;
-                }
+            // Swap players for double buffering crossfade
+            const temp = activePlayer;
+            activePlayer = inactivePlayer;
+            inactivePlayer = temp;
 
-                // Revoke previous Blob URL to free memory
-                if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
-
-                // Create an in-memory URL — pose-viewer fetches from it instantly
-                const blob = new Blob([poseData], { type: 'application/octet-stream' });
-                currentBlobUrl = URL.createObjectURL(blob);
-
-                player.setAttribute('src', currentBlobUrl);
-                player.style.visibility  = 'visible';
-                waitingMsg.style.display = 'none';
-                waitingMsg.textContent   = 'Waiting for input...';  // reset for next time
+            // Free the blob URL that was previously on the NOW active player (which is old)
+            if (activePlayer === playerA && urlA) {
+                URL.revokeObjectURL(urlA);
+            } else if (activePlayer === playerB && urlB) {
+                URL.revokeObjectURL(urlB);
             }
+
+            // Assign new blob URL
+            if (activePlayer === playerA) urlA = blobUrl;
+            else urlB = blobUrl;
+
+            // Set new src — autoplay fires immediately
+            activePlayer.setAttribute('src', blobUrl);
+            showPlaying(sentence);
+
+            // Echo to input page: this sentence is now playing
+            channel.postMessage({ now_playing: cacheKey });
+
+            waitForEnd(() => {
+                // Echo to input page: this sentence is done
+                channel.postMessage({ done: cacheKey });
+
+                if (queue.length > 0) {
+                    playNext();
+                } else {
+                    isPlaying = false;
+                    idleTimeoutId = setTimeout(() => {
+                        showIdle();
+                    }, 6000);
+                }
+            });
+        }
+
+        function enqueue(blobUrl, sentence, cacheKey) {
+            queue.push({ blobUrl, sentence, cacheKey });
+            updateQueueBadge();
+            if (!isPlaying) playNext();
+        }
+
+        // ═══════════════════════════════════════════════════════════════════
+        // BroadcastChannel — receives messages from input tab
+        // ═══════════════════════════════════════════════════════════════════
+        const channel = new BroadcastChannel('sign-translate');
+        let db = null;
+
+        openDB().then(d => db = d).catch(err => console.warn('IndexedDB:', err));
+
+        channel.onmessage = async ({ data }) => {
+            if (!data.cache_key) return;
+            if (!db) { console.error('IndexedDB not ready'); return; }
+
+            // Read pose binary from shared IndexedDB (no network needed)
+            const poseData = await dbGet(db, data.cache_key);
+            if (!poseData) {
+                console.error('Pose not found in cache:', data.cache_key);
+                return;
+            }
+
+            // Create an in-memory Blob URL — pose-viewer loads it instantly
+            const blob = new Blob([poseData], { type: 'application/octet-stream' });
+            const blobUrl = URL.createObjectURL(blob);
+
+            enqueue(blobUrl, data.sentence || '', data.cache_key);
         };
     </script>
 </body>
+
 </html>
