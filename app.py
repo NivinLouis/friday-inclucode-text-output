@@ -84,6 +84,37 @@ class TranslateRequest(BaseModel):
 # Routes
 # ---------------------------------------------------------------------------
 
+ASL_FALLBACK = "ase"
+
+import logging
+_log = logging.getLogger(__name__)
+
+
+async def _fetch_pose(text: str, spoken: str, signed: str) -> bytes | None:
+    """Fetch a .pose binary from the Cloud Function, using the server LRU cache.
+    Returns None if the Cloud Function reports the sign is unavailable (non-200).
+    """
+    cache_key = (text, spoken, signed)
+    if cache_key in POSE_CACHE:
+        return POSE_CACHE.get(cache_key)
+
+    url = "https://us-central1-sign-mt.cloudfunctions.net/spoken_text_to_signed_pose"
+    params = {"text": text, "spoken": spoken, "signed": signed}
+    response = await http_client.get(url, params=params, timeout=15.0)
+
+    if response.status_code != 200:
+        # Don't raise yet — caller will decide whether to fall back
+        _log.warning(
+            "Cloud Function returned %s for signed=%s (text=%r)",
+            response.status_code, signed, text,
+        )
+        return None
+
+    pose_data = response.content
+    POSE_CACHE.put(cache_key, pose_data)
+    return pose_data
+
+
 @app.post("/api/translate")
 async def translate(req: TranslateRequest):
     """
@@ -91,25 +122,24 @@ async def translate(req: TranslateRequest):
     - Returns raw binary (.pose) so the browser can cache it in IndexedDB.
     - Server-to-server call avoids any browser Origin/Referer restrictions.
     - LRU cache prevents duplicate network calls within a server session.
+    - Falls back to ASL (ase) when the requested sign language has no pose data.
     """
-    cache_key = (req.text, req.spoken, req.signed)
+    pose_data = await _fetch_pose(req.text, req.spoken, req.signed)
 
-    if cache_key in POSE_CACHE:
-        pose_data = POSE_CACHE.get(cache_key)
-    else:
-        url = "https://us-central1-sign-mt.cloudfunctions.net/spoken_text_to_signed_pose"
-        params = {"text": req.text, "spoken": req.spoken, "signed": req.signed}
+    # Cloud Function returned non-200 → sign not available in requested language.
+    # Fall back to ASL so the user sees an animation instead of an error.
+    if pose_data is None and req.signed != ASL_FALLBACK:
+        _log.info(
+            "No pose for signed=%s, falling back to signed=%s (text=%r)",
+            req.signed, ASL_FALLBACK, req.text,
+        )
+        pose_data = await _fetch_pose(req.text, req.spoken, ASL_FALLBACK)
 
-        response = await http_client.get(url, params=params, timeout=15.0)
-
-        if response.status_code != 200:
-            raise HTTPException(
-                status_code=502,
-                detail=f"Cloud Function returned {response.status_code}",
-            )
-
-        pose_data = response.content
-        POSE_CACHE.put(cache_key, pose_data)
+    if pose_data is None:
+        raise HTTPException(
+            status_code=502,
+            detail="Sign not available in the requested language or ASL fallback.",
+        )
 
     # Return raw binary — browser caches it in IndexedDB, no disk I/O here
     return Response(content=pose_data, media_type="application/octet-stream")
