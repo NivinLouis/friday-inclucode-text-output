@@ -11,6 +11,20 @@ from pydantic import BaseModel
 
 
 # ---------------------------------------------------------------------------
+# API Target Configuration
+# ---------------------------------------------------------------------------
+# You can toggle between Google Cloud and your local API in two ways:
+# 1. Edit the USE_LOCAL_API boolean below directly.
+# 2. Or set the environment variable USE_LOCAL_API=true before running.
+USE_LOCAL_API = os.getenv("USE_LOCAL_API", "false").lower() in ("true", "1", "yes")
+
+CLOUD_API_URL = "https://us-central1-sign-mt.cloudfunctions.net/spoken_text_to_signed_pose"
+LOCAL_API_URL = "http://127.0.0.1:8000/spoken_text_to_signed_pose"
+
+POSE_API_URL = LOCAL_API_URL if USE_LOCAL_API else CLOUD_API_URL
+
+
+# ---------------------------------------------------------------------------
 # LRU Cache — in-memory, bounded (mirrors the browser's IndexedDB cache)
 # Only used if the browser sends the same request twice before the server
 # restarts. Main caching is handled by the browser's IndexedDB.
@@ -91,21 +105,26 @@ _log = logging.getLogger(__name__)
 
 
 async def _fetch_pose(text: str, spoken: str, signed: str) -> bytes | None:
-    """Fetch a .pose binary from the Cloud Function, using the server LRU cache.
-    Returns None if the Cloud Function reports the sign is unavailable (non-200).
+    """Fetch a .pose binary from the configured API endpoint, using the server LRU cache.
+    Returns None if the API reports the sign is unavailable (non-200).
     """
     cache_key = (text, spoken, signed)
     if cache_key in POSE_CACHE:
         return POSE_CACHE.get(cache_key)
 
-    url = "https://us-central1-sign-mt.cloudfunctions.net/spoken_text_to_signed_pose"
+    url = POSE_API_URL
     params = {"text": text, "spoken": spoken, "signed": signed}
+    
+    _log.info(
+        "Fetching pose from %s for text=%r (signed=%s)",
+        "Local API" if USE_LOCAL_API else "Cloud Function", text, signed
+    )
     response = await http_client.get(url, params=params, timeout=15.0)
 
     if response.status_code != 200:
         # Don't raise yet — caller will decide whether to fall back
         _log.warning(
-            "Cloud Function returned %s for signed=%s (text=%r)",
+            "API endpoint returned %s for signed=%s (text=%r)",
             response.status_code, signed, text,
         )
         return None
@@ -160,7 +179,7 @@ if __name__ == "__main__":
     uvicorn.run(
         "app:app",
         host="0.0.0.0",
-        port=8000,
+        port=8001,
         reload=True,
         reload_includes=["*.html", "*.py"],
     )

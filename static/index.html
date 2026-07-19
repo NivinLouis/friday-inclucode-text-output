@@ -647,7 +647,7 @@
         // ── SentenceDetector wired to textarea ────────────────────────────
         const detector = new SentenceDetector({
             onSentence: triggerTranslation,
-            minWords: 2,
+            minWords: 1,
             debounceMs: 2000,
             getBuffer: () => liveInput.value,
             setBuffer: v => { liveInput.value = v; },
